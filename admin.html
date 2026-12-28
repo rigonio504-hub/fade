@@ -1,0 +1,46 @@
+<!doctype html><html lang="uk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>FADE — записи</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0 auto;max-width:760px;padding:24px 16px;background:#0f1012;color:#f1efec;font:16px/1.5 system-ui,sans-serif}
+h1{font-weight:200;letter-spacing:.3em;text-align:center}
+input,select,button{font:inherit;color:inherit;background:#1c1d20;border:1px solid #fff3;border-radius:4px;padding:11px 14px}
+button{cursor:pointer}button:hover{border-color:#e2a862}
+form{display:grid;gap:10px;max-width:340px;margin:auto}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+article{border:1px solid #fff2;border-left:3px solid #e2a862;border-radius:4px;padding:14px 16px;margin-bottom:10px;background:#17181a}
+article.confirmed{border-left-color:#5fbf7a}article.done{border-left-color:#777}article.cancelled{border-left-color:#b8443c;opacity:.55}
+article a{color:#e2a862}#err{color:#ff9a8a;text-align:center}[hidden]{display:none!important}
+</style></head><body>
+<h1>FΛDE</h1><p id="err" aria-live="polite"></p>
+<form id="login"><input id="email" type="email" required placeholder="Пошта" autocomplete="username"><input id="pass" type="password" required placeholder="Пароль" autocomplete="current-password"><button>Увійти</button></form>
+<main id="panel" hidden><div class="bar"><select id="filter"><option value="up">Майбутні</option><option value="new">Тільки нові</option><option value="all">Усі</option></select><button id="reload">Оновити</button><button id="out">Вийти</button></div><label class="bar" style="align-items:center"><input type="checkbox" id="ny" disabled> ❄ Новорічна атмосфера на сайті</label><div id="list"></div></main>
+<script src="config.js"></script>
+<script>
+const $=q=>document.querySelector(q),C=window.FADE_SB||{};
+const NAMES={new:'Новий',confirmed:'Підтверджений',done:'Виконаний',cancelled:'Скасований'};
+const esc=v=>String(v).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let ses=null,timer;try{ses=JSON.parse(sessionStorage.getItem('fade'))}catch(e){}
+const keep=v=>{ses=v;try{v?sessionStorage.setItem('fade',JSON.stringify(v)):sessionStorage.removeItem('fade')}catch(e){}};
+async function auth(type,body){const r=await fetch(`${C.url}/auth/v1/token?grant_type=${type}`,{method:'POST',headers:{apikey:C.key,'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error('Не вдалося увійти. Перевірте пошту й пароль.');keep(await r.json())}
+async function api(path,opt={},retry=true){
+const r=await fetch(C.url+'/rest/v1/'+path,{...opt,headers:{apikey:C.key,Authorization:'Bearer '+ses.access_token,'Content-Type':'application/json'}});
+if(r.status==401&&retry){await auth('refresh_token',{refresh_token:ses.refresh_token});return api(path,opt,false)}
+if(!r.ok)throw Error('Помилка бази: '+r.status);return opt.method?null:r.json()}
+async function load(){
+try{const f=$('#filter').value,d=new Date(),today=new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const rows=await api('bookings?select=*&order=visit_date,visit_time&limit=500'+(f=='up'?`&visit_date=gte.${today}&status=neq.cancelled`:f=='new'?'&status=eq.new':''));
+$('#err').textContent='';
+$('#list').innerHTML=rows.map(b=>`<article class="${esc(b.status)}"><b>${esc(b.visit_date.split('-').reverse().join('.'))}, ${esc(b.visit_time.slice(0,5))}</b>: ${esc(b.master)}<br>${esc(b.name)}, <a href="tel:${esc(b.phone)}">${esc(b.phone)}</a><br>${esc(b.services)} (${+b.price} ₴, ${+b.duration} хв)<div class="bar" style="margin:10px 0 0"><select data-id="${+b.id}" aria-label="Статус">${Object.entries(NAMES).map(([k,v])=>`<option value="${k}" ${k==b.status?'selected':''}>${v}</option>`).join('')}</select><button data-del="${+b.id}">Видалити</button></div></article>`).join('')||'<p>Записів поки немає.</p>';
+}catch(e){$('#err').textContent=e.message}}
+async function loadNy(){try{const d=await api('settings?id=eq.1&select=newyear');$('#ny').checked=d[0].newyear;$('#ny').disabled=false}catch(e){$('#err').textContent='Виконайте newyear.sql в Supabase, щоб керувати атмосферою.'}}
+$('#ny').onchange=async e=>{const want=e.target.checked;try{await api('settings?id=eq.1',{method:'PATCH',body:JSON.stringify({newyear:want})});await loadNy();if($('#ny').checked!==want)$('#err').textContent='Зміну не збережено: перевірте права доступу.'}catch(x){e.target.checked=!want;$('#err').textContent=x.message}};
+function start(){loadNy();$('#login').hidden=true;$('#panel').hidden=false;load();clearInterval(timer);timer=setInterval(()=>{if(!$('#list').contains(document.activeElement))load()},20000)}
+$('#login').onsubmit=async e=>{e.preventDefault();try{await auth('password',{email:$('#email').value,password:$('#pass').value});$('#pass').value='';start()}catch(x){$('#err').textContent=x.message}};
+$('#list').onchange=async e=>{try{await api('bookings?id=eq.'+e.target.dataset.id,{method:'PATCH',body:JSON.stringify({status:e.target.value})});e.target.blur();load()}catch(x){$('#err').textContent=x.message}};
+$('#list').onclick=async e=>{const id=e.target.dataset.del;if(!id)return;if(e.target.textContent!='Точно видалити?'){e.target.textContent='Точно видалити?';return}try{await api('bookings?id=eq.'+id,{method:'DELETE'});load()}catch(x){$('#err').textContent=x.message}};
+$('#filter').onchange=$('#reload').onclick=load;
+$('#out').onclick=()=>{keep(null);location.reload()};
+if(!C.url||!C.key)$('#err').textContent='Спочатку заповніть config.js даними Supabase.';else if(ses)start();
+</script></body></html>
